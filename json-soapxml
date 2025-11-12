@@ -1,0 +1,74 @@
+from fastapi import FastAPI, Request
+import httpx
+import xml.etree.ElementTree as ET
+
+app = FastAPI()
+
+def json_to_soap_xml(json_data, body_root_tag, namespaces, header_data=None, header_prefix=None):
+    """
+    Convert JSON to SOAP XML with multiple namespaces and optional Header.
+    
+    :param json_data: dict → JSON payload for body
+    :param body_root_tag: str → Root tag inside SOAP Body
+    :param namespaces: dict → prefix -> URI
+    :param header_data: dict → optional header fields
+    :param header_prefix: str → prefix to use in header
+    """
+    # Register namespaces
+    for prefix, uri in namespaces.items():
+        ET.register_namespace(prefix, uri)
+
+    envelope = ET.Element(ET.QName(namespaces['soapenv'], 'Envelope'))
+    for prefix, uri in namespaces.items():
+        envelope.set(f"xmlns:{prefix}", uri)
+
+    # SOAP Header
+    header = ET.SubElement(envelope, ET.QName(namespaces['soapenv'], 'Header'))
+    if header_data and header_prefix:
+        header_root = ET.SubElement(header, f"{header_prefix}:Auth")
+        for key, value in header_data.items():
+            child = ET.SubElement(header_root, key)
+            child.text = str(value)
+
+    # SOAP Body
+    body = ET.SubElement(envelope, ET.QName(namespaces['soapenv'], 'Body'))
+    body_root = ET.SubElement(body, f"{list(namespaces.keys())[1]}:{body_root_tag}")  # take 2nd namespace for body
+
+    def build_xml(parent, data):
+        if isinstance(data, dict):
+            for k, v in data.items():
+                child = ET.SubElement(parent, k)
+                build_xml(child, v)
+        elif isinstance(data, list):
+            for item in data:
+                item_elem = ET.SubElement(parent, 'item')
+                build_xml(item_elem, item)
+        else:
+            parent.text = str(data)
+
+    build_xml(body_root, json_data)
+    return ET.tostring(envelope, encoding='utf-8', method='xml')
+
+@app.post("/send-soap/")
+async def send_soap(request: Request):
+    payload = await request.json()
+
+    # Example configuration
+    namespaces = {
+        "soapenv": "http://schemas.xmlsoap.org/soap/envelope/",
+        "xyz153": "http://example.com/153",
+        "xyz217": "http://example.com/217"
+    }
+
+    header_data = {"Token": "abc123"}  # optional header
+    header_prefix = "xyz153"
+    body_root_tag = "MyAction"
+
+    soap_xml = json_to_soap_xml(payload, body_root_tag, namespaces, header_data, header_prefix)
+
+    target_url = "https://example.com/soap-endpoint"
+
+    async with httpx.AsyncClient() as client:
+        response = await client.post(target_url, content=soap_xml, headers={"Content-Type": "text/xml"})
+
+    return {"soap_request": soap_xml.decode(), "soap_response": response.text}
